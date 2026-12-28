@@ -1,5 +1,7 @@
 const SHEET_TAB = 'Quiz Results';
 const SUMMARY_TAB = 'Student Summary';
+const STUDENTS_TAB = 'Students';
+const ADMIN_PASSWORD = 'admin@6294';
 
 const HEADERS = [
   'Submission ID',
@@ -26,16 +28,165 @@ const SUMMARY_BASE = [
   'Modules Completed (Count)',
   'Grand Challenge Best',
   'Total Submissions',
-  'Last Submitted At'
+  'Last Submitted At',
+  'Points'
 ];
 
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const params = e && e.parameter ? e.parameter : {};
+    if (params.all === '1') {
+      if (clean_(params.pass) !== ADMIN_PASSWORD) {
+        return json_({ ok: false, error: 'Incorrect admin password' });
+      }
+      return json_({ ok: true, all: true, headers: HEADERS, ...readAllData_(ss) });
+    }
+    const name = clean_(params.name);
+    if (name) {
+      const data = readStudentData_(ss, name);
+      return json_({ ok: true, name: name, results: data.results, summary: data.summary });
+    }
     return json_({ ok: true, spreadsheet: ss.getName(), tabs: [SHEET_TAB, SUMMARY_TAB], headers: HEADERS });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
+}
+
+function normalizeName_(value) {
+  return String(value === undefined || value === null ? '' : value).trim().toLowerCase();
+}
+
+function sheetObjects_(sheet) {
+  if (!sheet || sheet.getLastRow() < 1) return { headers: [], rows: [] };
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0].map(String);
+  const rows = values.slice(1).map(row => {
+    const obj = {};
+    headers.forEach((h, i) => { obj[h] = clean_(row[i]); });
+    return obj;
+  });
+  return { headers: headers, rows: rows };
+}
+
+function parseModuleColumns_(headers) {
+  const byTitle = {}, byNum = {};
+  headers.forEach(h => {
+    const m = String(h).match(/^M(\d+):\s*(.+)$/);
+    if (m) {
+      const num = Number(m[1]);
+      byNum[num] = h;
+      byTitle[m[2].trim().toLowerCase()] = num;
+    }
+  });
+  return { byTitle: byTitle, byNum: byNum };
+}
+
+function computePoints_(rows) {
+  const best = {};
+  rows.forEach(r => {
+    const q = clean_(r['Quiz']);
+    const marks = Number(r['Marks']);
+    if (q && !isNaN(marks) && marks > (best[q] || 0)) best[q] = marks;
+  });
+  return Object.keys(best).reduce((sum, q) => sum + best[q], 0);
+}
+
+function mergedStudents_(ss) {
+  const resData = sheetObjects_(ss.getSheetByName(SHEET_TAB));
+  const sumData = sheetObjects_(ss.getSheetByName(SUMMARY_TAB));
+  const mods = parseModuleColumns_(sumData.headers);
+  const maxNum = Math.max(10, ...Object.keys(mods.byNum).map(Number));
+  const allNums = [];
+  for (let n = 1; n <= maxNum; n++) allNums.push(n);
+  const groups = {};
+
+  const groupFor_ = rawName => {
+    const key = normalizeName_(rawName);
+    if (!key) return null;
+    if (!groups[key]) groups[key] = {
+      key: key, display: '', email: '', results: [],
+      moduleBest: {}, moduleDone: {}, grandBest: 0, lastIso: ''
+    };
+    return groups[key];
+  };
+
+  const touch_ = (g, obj) => {
+    const when = clean_(obj['Submitted At (ISO)'] || obj['Last Submitted At']);
+    if (when && when > g.lastIso) g.lastIso = when;
+    const nm = clean_(obj['Student Name']);
+    if (nm && (!g.display || when >= g.lastIso)) g.display = nm;
+    const em = clean_(obj['Email (Optional)']);
+    if (em) g.email = em;
+  };
+
+  resData.rows.forEach(r => {
+    const g = groupFor_(r['Student Name']);
+    if (!g) return;
+    g.results.push(r);
+    touch_(g, r);
+    const marks = Number(r['Marks']);
+    if (clean_(r['Mode']).toLowerCase().indexOf('grand') >= 0) {
+      g.grandBest = Math.max(g.grandBest, isNaN(marks) ? 0 : marks);
+    } else {
+      const num = mods.byTitle[clean_(r['Quiz']).toLowerCase()];
+      if (num && !isNaN(marks)) {
+        g.moduleBest[num] = Math.max(g.moduleBest[num] || 0, marks);
+        if (clean_(r['Result']) === 'Pass') g.moduleDone[num] = true;
+      }
+    }
+  });
+
+  sumData.rows.forEach(s => {
+    const g = groupFor_(s['Student Name']);
+    if (!g) return;
+    touch_(g, s);
+    g.grandBest = Math.max(g.grandBest, Number(s['Grand Challenge Best']) || 0);
+    allNums.forEach(num => {
+      const status = clean_(s[mods.byNum[num]]);
+      const m = status.match(/\((\d+)/);
+      if (m) g.moduleBest[num] = Math.max(g.moduleBest[num] || 0, Number(m[1]));
+      if (status.indexOf('Completed') === 0) g.moduleDone[num] = true;
+    });
+  });
+
+  return Object.keys(groups).map(key => {
+    const g = groups[key];
+    const out = {
+      'Student Name': g.display || key,
+      'Email (Optional)': g.email,
+      'Modules Completed (Count)': 0,
+      'Grand Challenge Best': g.grandBest,
+      'Total Submissions': g.results.length,
+      'Last Submitted At': g.lastIso,
+      'Points': computePoints_(g.results),
+      moduleHeaders: allNums.map(num => mods.byNum[num] || `M${num}`)
+    };
+    allNums.forEach(num => {
+      const header = mods.byNum[num] || `M${num}`;
+      const best = g.moduleBest[num] || 0;
+      const done = !!g.moduleDone[num];
+      out[header] = done ? `Completed (${best}/15)` : best ? `In progress (${best}/15)` : 'Not completed';
+      if (done) out['Modules Completed (Count)'] = Number(out['Modules Completed (Count)']) + 1;
+    });
+    return out;
+  }).sort((a, b) => String(b['Last Submitted At']).localeCompare(String(a['Last Submitted At'])));
+}
+
+function readStudentData_(ss, name) {
+  const target = normalizeName_(name);
+  if (!target) return { results: [], summary: null };
+  const resData = sheetObjects_(ss.getSheetByName(SHEET_TAB));
+  const results = resData.rows.filter(r => normalizeName_(r['Student Name']) === target);
+  const summary = mergedStudents_(ss).filter(s => normalizeName_(s['Student Name']) === target)[0] || null;
+  return { results: results, summary: summary };
+}
+
+function readAllData_(ss) {
+  return {
+    results: sheetObjects_(ss.getSheetByName(SHEET_TAB)).rows,
+    summaries: mergedStudents_(ss)
+  };
 }
 
 function doPost(e) {
@@ -76,38 +227,17 @@ function appendResult_(ss, flat) {
 }
 
 function upsertSummary_(ss, summary) {
+  const merged = mergedStudents_(ss);
   let sheet = ss.getSheetByName(SUMMARY_TAB);
   if (!sheet) sheet = ss.insertSheet(SUMMARY_TAB);
-  const moduleHeaders = Array.isArray(summary.moduleHeaders) ? summary.moduleHeaders : [];
-  const moduleStatuses = Array.isArray(summary.moduleStatuses) ? summary.moduleStatuses : [];
+  const moduleHeaders = merged.length && Array.isArray(merged[0].moduleHeaders) && merged[0].moduleHeaders.length
+    ? merged[0].moduleHeaders
+    : (summary && Array.isArray(summary.moduleHeaders) ? summary.moduleHeaders : []);
   const headers = SUMMARY_BASE.concat(moduleHeaders.length ? moduleHeaders : ['Modules']);
-  const values = [
-    clean_(summary['Student Name']),
-    clean_(summary['Email (Optional)']),
-    clean_(summary['Modules Completed (Count)']),
-    clean_(summary['Grand Challenge Best']),
-    clean_(summary['Total Submissions']),
-    clean_(summary['Last Submitted At'])
-  ].concat(moduleHeaders.length ? moduleStatuses.slice(0, moduleHeaders.length) : [clean_(summary['Completed Modules'])]);
-
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(headers);
-    styleHeader_(sheet, headers.length);
-  } else if (sheet.getLastRow() === 1 && sheet.getLastColumn() < headers.length) {
-    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-    styleHeader_(sheet, headers.length);
-  }
-
-  const name = values[0];
-  const email = values[1];
-  const last = sheet.getLastRow();
-  for (let r = 2; r <= last; r++) {
-    if (clean_(sheet.getRange(r, 1).getValue()) === name && clean_(sheet.getRange(r, 2).getValue()) === email) {
-      sheet.getRange(r, 1, 1, values.length).setValues([values]);
-      return r;
-    }
-  }
-  sheet.appendRow(values);
+  const rows = [headers].concat(merged.map(s => headers.map(h => clean_(h === 'Points' ? (s['Points'] || 0) : s[h]))));
+  sheet.clearContents();
+  sheet.getRange(1, 1, rows.length, headers.length).setValues(rows);
+  styleHeader_(sheet, headers.length);
   return sheet.getLastRow();
 }
 

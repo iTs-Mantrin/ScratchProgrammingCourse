@@ -58,7 +58,9 @@ const state = {
   quizOrigin: 'quiz',
   quizStartedAt: 0,
   submitStatus: null,
-  afterStudentSave: null
+  afterStudentSave: null,
+  sheetFetch: { name: '', loading: false, ok: false, results: [], summary: null, message: '' },
+  admin: { unlocked: false, loading: false, results: [], summaries: [], message: '' }
 };
 
 const app = document.getElementById('app');
@@ -109,6 +111,7 @@ function openStudentModal(onSave) {
       student = nextStudent;
       saveStudent(student);
       progress = loadProgressFor(student);
+      state.sheetFetch = { name: '', loading: false, ok: false, results: [], summary: null, message: '' };
       recordStudentProgress();
     } else {
       student = nextStudent;
@@ -313,7 +316,19 @@ function go(view, opts = {}) {
   if ('lessonIdx' in opts) state.lessonIdx = opts.lessonIdx;
   if ('projectId' in opts) state.projectId = opts.projectId;
   render();
+  if (view === 'myResults') refreshSheetData(true);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function refreshSheetData(force = false) {
+  const key = studentKey(student);
+  if (!key || !SHEETS_WEB_APP_URL) return;
+  if (!force && state.sheetFetch.name === key && (state.sheetFetch.loading || state.sheetFetch.ok)) return;
+  state.sheetFetch = { name: key, loading: true, ok: false, results: [], summary: null, message: '' };
+  if (state.view === 'myResults') render();
+  const data = await fetchStudentData(student.name);
+  state.sheetFetch = { name: key, loading: false, ok: data.ok, results: data.results || [], summary: data.summary || null, message: data.message || '' };
+  if (state.view === 'myResults') render();
 }
 
 function blockHtml(text, extraClass = '') {
@@ -664,13 +679,21 @@ function viewMyResults() {
       <div class="card"><h3 style="margin:0 0 6px">Add your details to see your results</h3><p style="margin:0;color:var(--muted);font-weight:700">Enter your name (and optional email) before starting a quiz.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-action="edit-student">Fill Details</button></div>`;
   }
   const key = studentKey(student);
-  const rec = loadStudentRecords()[key] || {};
-  const statuses = rec.moduleStatuses || MODULES.map(() => 'Not completed');
-  const results = loadResults().filter(r => studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === key);
+  const localRec = loadStudentRecords()[key] || {};
+  const localResults = loadResults().filter(r => studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === key);
+  const sheet = state.sheetFetch.name === key ? state.sheetFetch : { loading: false, ok: false, results: [], summary: null, message: '' };
+  const results = sheet.ok ? sheet.results : localResults;
+  const summary = sheet.ok && sheet.summary ? sheet.summary : localRec;
+  const statuses = Array.isArray(summary.moduleStatuses) ? summary.moduleStatuses : MODULES.map(() => 'Not completed');
+  const completedCount = Number(summary['Modules Completed (Count)'] ?? summary.modulesCompleted ?? 0);
+  const grandBest = Number(summary['Grand Challenge Best'] ?? summary.grandBest ?? 0);
+  const last = summary['Last Submitted At'] ?? summary.lastSubmittedAt;
+  const source = sheet.ok ? 'Google Sheet' : (sheet.loading ? 'Fetching…' : 'Local (this browser)');
   return `
     <div class="section-head">
-      <div><h2>📋 My Results</h2><p>Only your own quiz submissions and completed modules. ${esc(student.name)}${student.email ? ` · ${esc(student.email)}` : ''}</p></div>
+      <div><h2>📋 My Results</h2><p>${esc(student.name)}${student.email ? ` · ${esc(student.email)}` : ''}</p></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn btn-ghost btn-sm" data-action="refresh-my-results">↻ Refresh from Sheet</button>
         ${results.length ? `<button class="btn btn-green btn-sm" data-action="download-results">⬇ Download My Results</button>` : ''}
       </div>
     </div>
@@ -680,33 +703,138 @@ function viewMyResults() {
         <div>
           <h3>${esc(student.name)} ${student.email ? `<span class="small" style="font-weight:700">· ${esc(student.email)}</span>` : ''}</h3>
           <div class="meta-row">
-            <span class="badge pass">${rec.modulesCompleted || 0}/10 modules completed</span>
+            <span class="badge pass">${completedCount}/10 modules completed</span>
             <span class="meta-pill">${results.length} submission(s)</span>
-            <span class="meta-pill">Grand: ${rec.grandBest || 0}/20</span>
-            ${rec.lastSubmittedAt ? `<span class="meta-pill">Last: ${esc(new Date(rec.lastSubmittedAt).toLocaleString())}</span>` : ''}
+            <span class="meta-pill">Grand: ${grandBest}/20</span>
+            <span class="meta-pill">Points: ${esc(summary['Points'] ?? 0)}</span>
+            ${last ? `<span class="meta-pill">Last: ${esc(new Date(last).toLocaleString())}</span>` : ''}
+            <span class="meta-pill">Source: ${esc(source)}</span>
           </div>
         </div>
       </div>
-      <div class="progress-bar green" style="margin-bottom:12px"><i style="width:${((rec.modulesCompleted || 0) / 10) * 100}%"></i></div>
+      <div class="progress-bar green" style="margin-bottom:12px"><i style="width:${(completedCount / 10) * 100}%"></i></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        ${MODULES.map((m, i) => `<span class="badge ${String(statuses[i]).startsWith('Completed') ? 'pass' : String(statuses[i]).startsWith('In progress') ? 'progress' : 'none'}" title="${esc(statuses[i])}">M${i + 1}: ${String(statuses[i]).startsWith('Completed') ? '✓' : String(statuses[i]).startsWith('In progress') ? '◐' : '–'} ${esc(m.title)}</span>`).join('')}
+        ${MODULES.map((m, i) => `<span class="badge ${String(statuses[i]).startsWith('Completed') ? 'pass' : String(statuses[i]).startsWith('In progress') ? 'progress' : 'none'}" title="${esc(statuses[i] || '')}">M${i + 1}: ${String(statuses[i]).startsWith('Completed') ? '✓' : String(statuses[i]).startsWith('In progress') ? '◐' : '–'} ${esc(m.title)}</span>`).join('')}
       </div>
+      ${sheet.message && !sheet.loading ? `<p style="margin:12px 0 0;color:var(--muted);font-weight:700">Sheet: ${esc(sheet.message)}</p>` : ''}
     </div>
     ${results.length ? `<div class="section-head"><div><h2>🧾 My Quiz Submissions</h2><p>${results.length} saved result(s) — marks, percentage and submission date/time.</p></div></div>
       <div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.88rem;font-weight:700">
         <thead><tr style="text-align:left;color:var(--muted);border-bottom:2px solid var(--line)">
           <th style="padding:8px">Quiz</th><th style="padding:8px">Marks</th><th style="padding:8px">%</th><th style="padding:8px">Result</th><th style="padding:8px">Date & Time</th><th style="padding:8px">Sync</th>
         </tr></thead><tbody>
-          ${results.slice(0, 40).map(r => `<tr style="border-bottom:1px solid var(--line)">
+          ${results.map(r => `<tr style="border-bottom:1px solid var(--line)">
             <td style="padding:8px">${esc(r['Quiz'])}</td>
             <td style="padding:8px">${esc(r['Marks'])}/${esc(r['Total Marks'])}</td>
             <td style="padding:8px">${esc(r['Percentage'])}</td>
             <td style="padding:8px"><span class="badge ${r['Result'] === 'Pass' ? 'pass' : 'none'}">${esc(r['Result'])}</span></td>
             <td style="padding:8px">${esc(r['Date'])} ${esc(r['Time'])}</td>
-            <td style="padding:8px">${r.syncStatus === 'sent' ? '✅ Sheet' : '📝 Local'}</td>
+            <td style="padding:8px">${r.syncStatus === 'sent' || sheet.ok ? '✅ Sheet' : '📝 Local'}</td>
           </tr>`).join('')}
-        </tbody></table></div>` : `<div class="card"><h3 style="margin:0 0 6px">No quiz submissions yet</h3><p style="margin:0;color:var(--muted);font-weight:700">Take any quiz to see your results here.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-nav="quiz">Go to Quiz Hub →</button></div>`}
+        </tbody></table></div>` : `<div class="card"><h3 style="margin:0 0 6px">${sheet.loading ? 'Loading your results…' : 'No quiz submissions yet'}</h3><p style="margin:0;color:var(--muted);font-weight:700">${sheet.loading ? 'Fetching from Google Sheet by your name.' : 'Take any quiz to see your results here.'}</p>${!sheet.loading ? `<button class="btn btn-primary btn-sm" style="margin-top:14px" data-nav="quiz">Go to Quiz Hub →</button>` : ''}</div>`}
+    <div class="section-head" style="margin-top:24px"><div><h2>🔐 Admin</h2><p>Enter the admin password to view all students' results from the Google Sheet.</p></div></div>
+    ${state.admin.unlocked ? viewAdminPanel() : `<div class="card" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+      <div class="module-icon" style="background:#f2f0ff">🔒</div>
+      <div><h3 style="margin:0 0 4px">All Students' Results</h3></div>
+      <div class="spacer"></div>
+      <button type="button" class="btn btn-purple btn-sm" data-action="admin-open" onclick="openAdminModal()">🔐 Admin Login</button>
+    </div>`}
   `;
+}
+
+function viewAdminPanel() {
+  const a = state.admin;
+  return `
+    <div class="card">
+      <div class="module-top" style="margin-bottom:12px">
+        <div class="module-icon" style="background:#eaf3ff">🗂️</div>
+        <div>
+          <h3>All Students — Summary</h3>
+          <div class="meta-row"><span class="badge pass">${a.summaries.length} student(s)</span><span class="meta-pill">${a.results.length} submission(s)</span></div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" data-action="admin-refresh">↻ Refresh</button>
+        <button class="btn btn-green btn-sm" data-action="admin-download">⬇ All Results CSV</button>
+        <button class="btn btn-ghost btn-sm" data-action="admin-lock">🔒 Lock</button>
+      </div>
+      ${a.message ? `<p style="color:var(--orange);font-weight:700">${esc(a.message)}</p>` : ''}
+      ${a.loading ? `<p style="color:var(--muted);font-weight:700">Loading from Google Sheet…</p>` : ''}
+      ${a.summaries.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${a.summaries.map(s => {
+          const statuses = MODULES.map((m, i) => s[`M${i + 1}: ${m.title}`] || 'Not completed');
+          return `<div class="card" style="flex:1 1 280px;box-shadow:none;border:1px solid var(--line);padding:14px">
+            <h3 style="margin:0 0 6px">${esc(s['Student Name'])} ${s['Email (Optional)'] ? `<span class="small" style="font-weight:700">· ${esc(s['Email (Optional)'])}</span>` : ''}</h3>
+            <div class="meta-row" style="margin-bottom:8px">
+              <span class="badge pass">${esc(s['Modules Completed (Count)'] || 0)}/10 modules</span>
+              <span class="meta-pill">${esc(s['Total Submissions'] || 0)} submissions</span>
+              <span class="meta-pill">Grand: ${esc(s['Grand Challenge Best'] || 0)}/20</span>
+              <span class="meta-pill">Points: ${esc(s['Points'] || 0)}</span>
+              ${s['Last Submitted At'] ? `<span class="meta-pill">Last: ${esc(new Date(s['Last Submitted At']).toLocaleString())}</span>` : ''}
+            </div>
+            <div style="display:flex;gap:4px;flex-wrap:wrap">
+              ${MODULES.map((m, i) => `<span class="badge ${String(statuses[i]).startsWith('Completed') ? 'pass' : String(statuses[i]).startsWith('In progress') ? 'progress' : 'none'}" title="${esc(statuses[i])}">M${i + 1}: ${String(statuses[i]).startsWith('Completed') ? '✓' : String(statuses[i]).startsWith('In progress') ? '◐' : '–'}</span>`).join('')}
+            </div>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
+    </div>
+    ${a.results.length ? `<div class="section-head"><div><h2>🧾 All Quiz Submissions</h2><p>${a.results.length} saved result(s) from the Google Sheet.</p></div></div>
+      <div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.88rem;font-weight:700">
+        <thead><tr style="text-align:left;color:var(--muted);border-bottom:2px solid var(--line)">
+          <th style="padding:8px">Student</th><th style="padding:8px">Quiz</th><th style="padding:8px">Marks</th><th style="padding:8px">%</th><th style="padding:8px">Result</th><th style="padding:8px">Date & Time</th>
+        </tr></thead><tbody>
+          ${a.results.map(r => `<tr style="border-bottom:1px solid var(--line)">
+            <td style="padding:8px">${esc(r['Student Name'])}${r['Email (Optional)'] ? `<br><span class="small">${esc(r['Email (Optional)'])}</span>` : ''}</td>
+            <td style="padding:8px">${esc(r['Quiz'])}</td>
+            <td style="padding:8px">${esc(r['Marks'])}/${esc(r['Total Marks'])}</td>
+            <td style="padding:8px">${esc(r['Percentage'])}</td>
+            <td style="padding:8px"><span class="badge ${r['Result'] === 'Pass' ? 'pass' : 'none'}">${esc(r['Result'])}</span></td>
+            <td style="padding:8px">${esc(r['Date'])} ${esc(r['Time'])}</td>
+          </tr>`).join('')}
+        </tbody></table></div>` : ''}
+  `;
+}
+
+function openAdminModal() {
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-action="close-modal-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-label="Admin login">
+        <h2>🔐 Admin Login</h2>
+        <p>Enter the admin password to see all students' results.</p>
+        <form id="adminForm" class="form-grid">
+          <div class="form-field full"><label for="adminPass">Password</label><input id="adminPass" name="pass" type="password" required placeholder="Enter admin password" /></div>
+          <div class="form-field full"><div class="form-error" id="adminError"></div></div>
+          <div class="form-field full modal-actions">
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-purple">Unlock →</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  document.getElementById('adminForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const pass = (e.target.elements && e.target.elements.pass ? e.target.elements.pass.value : e.target.pass.value);
+    const data = await fetchAllStudentData(pass);
+    if (!data.ok) {
+      document.getElementById('adminError').textContent = data.message || 'Incorrect admin password.';
+      return;
+    }
+    state.admin = { unlocked: true, loading: false, results: data.results, summaries: data.summaries, message: '' };
+    closeStudentModal();
+    toast('Admin access granted ✓');
+    render();
+  });
+  document.getElementById('adminPass').focus();
+}
+
+async function reloadAdminData() {
+  if (!state.admin.unlocked) return;
+  state.admin.loading = true;
+  render();
+  const data = await fetchAllStudentData('admin@6294');
+  state.admin = { unlocked: true, loading: false, results: data.results || [], summaries: data.summaries || [], message: data.ok ? '' : (data.message || 'Could not load Sheet data') };
+  render();
 }
 
 function startModuleQuiz(id, origin = 'quiz') {
@@ -1006,6 +1134,18 @@ document.addEventListener('click', async e => {
     case 'close-modal': closeStudentModal(); break;
     case 'close-modal-bg': if (e.target === el) closeStudentModal(); break;
     case 'download-results': if (downloadResultsCsv(studentKey(student))) toast('Your results CSV downloaded ⬇'); break;
+    case 'refresh-my-results': await refreshSheetData(true); toast('Results refreshed from Sheet'); break;
+    case 'admin-open': try { openAdminModal(); } catch (err) { console.error(err); toast('Could not open Admin Login: ' + err.message); } break;
+    case 'admin-lock': state.admin = { unlocked: false, loading: false, results: [], summaries: [], message: '' }; render(); break;
+    case 'admin-refresh': await reloadAdminData(); break;
+    case 'admin-download': {
+      const headers = state.admin.results.length ? Object.keys(state.admin.results[0]) : [];
+      if (headers.length) {
+        downloadCsv(headers, state.admin.results.map(r => headers.map(h => r[h] ?? '')), 'scratch-all-results.csv');
+        toast('All results CSV downloaded ⬇');
+      }
+      break;
+    }
     case 'retry-sync': {
       const outcome = await retryPendingResults(buildSummaryForRow);
       toast(outcome.message);

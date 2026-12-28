@@ -1,11 +1,44 @@
-const SHEETS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbycqcl6AMe2CEgSG_maUAJa6SFy6hKI65Tya5hVu5zTWOMCqrXT6uz0cBIAI36ztBnpeQ/exec';
+const SHEETS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxO5FQSfxa6ouUPKSlYz--MISqUF-5odLf8AiUJsMdj5aSmq11vpHu7kKWKaxtYZ-ot2Q/exec';
 
 const RESULTS_STORAGE_KEY = 'scratch_course_quiz_results_v1';
 const STUDENT_STORAGE_KEY = 'scratch_course_student_v1';
 const RECORDS_STORAGE_KEY = 'scratch_course_student_records_v1';
 
 function studentKey(s) {
-  return `${(s.name || '').trim().toLowerCase()}|${(s.email || '').trim().toLowerCase()}`;
+  return (s.name || '').trim().toLowerCase();
+}
+
+async function fetchStudentData(name) {
+  const key = studentKey({ name });
+  if (!SHEETS_WEB_APP_URL || !key) return { ok: false, results: [], summary: null, message: 'Sheet URL or name missing' };
+  try {
+    const res = await fetch(`${SHEETS_WEB_APP_URL}?name=${encodeURIComponent(key)}`, { method: 'GET' });
+    const text = await res.text();
+    let parsed = {};
+    try { parsed = JSON.parse(text); } catch {}
+    if (res.ok && parsed.ok) {
+      return { ok: true, results: parsed.results || [], summary: parsed.summary || null };
+    }
+    return { ok: false, results: [], summary: null, message: parsed.error || `Sheet returned ${res.status}` };
+  } catch (err) {
+    return { ok: false, results: [], summary: null, message: String(err.message || err) };
+  }
+}
+
+async function fetchAllStudentData(pass) {
+  if (!SHEETS_WEB_APP_URL) return { ok: false, results: [], summaries: [], message: 'Sheet URL not configured' };
+  try {
+    const res = await fetch(`${SHEETS_WEB_APP_URL}?all=1&pass=${encodeURIComponent(pass)}`, { method: 'GET' });
+    const text = await res.text();
+    let parsed = {};
+    try { parsed = JSON.parse(text); } catch {}
+    if (res.ok && parsed.ok) {
+      return { ok: true, results: parsed.results || [], summaries: parsed.summaries || [], headers: parsed.headers || [] };
+    }
+    return { ok: false, results: [], summaries: [], message: parsed.error || `Sheet returned ${res.status}` };
+  } catch (err) {
+    return { ok: false, results: [], summaries: [], message: String(err.message || err) };
+  }
 }
 
 function loadStudent() {
