@@ -18,6 +18,7 @@
         <button class="tab" data-nav="modules" type="button">Modules</button>
         <button class="tab" data-nav="projects" type="button">Projects</button>
         <button class="tab" data-nav="quiz" type="button">Quiz</button>
+        <button class="tab" data-nav="records" type="button">Records</button>
       </nav>
       <div class="top-progress" id="topProgress" title="Modules and projects completed"></div>
     </div>
@@ -32,13 +33,17 @@
         <button data-nav="modules" type="button">Modules</button>
         <button data-nav="projects" type="button">Projects</button>
         <button data-nav="quiz" type="button">All Quizzes</button>
+        <button data-nav="records" type="button">Student Records</button>
       </div>
     </div>
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="modalRoot"></div>
 
   <script src="data.js"></script>
+  <script src="sheets.js"></script>
+  <script src="project.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

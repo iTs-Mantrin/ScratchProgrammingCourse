@@ -22,10 +22,25 @@ function loadProgress() {
   }
 }
 
-let progress = loadProgress();
+let student = loadStudent();
+let progress = loadProgressFor(student);
+
+function progressKey(s) {
+  return `${STORAGE_KEY}::${studentKey(s)}`;
+}
+
+function loadProgressFor(s) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(progressKey(s)) || 'null');
+    return raw ? { ...defaultProgress(), ...raw } : defaultProgress();
+  } catch {
+    return defaultProgress();
+  }
+}
 
 function saveProgress() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(progress)); } catch {}
+  try { localStorage.setItem(progressKey(student), JSON.stringify(progress)); } catch {}
+  recordStudentProgress();
   updateTopProgress();
 }
 
@@ -40,11 +55,15 @@ const state = {
   quizIndex: 0,
   answers: [],
   locked: false,
-  quizOrigin: 'quiz'
+  quizOrigin: 'quiz',
+  quizStartedAt: 0,
+  submitStatus: null,
+  afterStudentSave: null
 };
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
+const modalRoot = document.getElementById('modalRoot');
 let toastTimer = null;
 
 function esc(s) {
@@ -56,6 +75,58 @@ function toast(msg) {
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+}
+
+function openStudentModal(onSave) {
+  state.afterStudentSave = onSave || null;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-action="close-modal-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-label="Student details">
+        <h2>${onSave ? '👋 Before you start the quiz' : '👋 Student Details'}</h2>
+        <p>${onSave ? 'Enter your name (email is optional). Your marks, percentage, submission time, and completed modules will be saved for you.' : 'Update your name or email used on quiz submissions.'}</p>
+        <form id="studentForm" class="form-grid">
+          <div class="form-field full"><label for="stName">Student Name *</label><input id="stName" name="name" required maxlength="80" placeholder="e.g. Aarav Sharma" value="${esc(student.name || '')}" /></div>
+          <div class="form-field full"><label for="stEmail">Email (optional)</label><input id="stEmail" name="email" type="email" maxlength="100" placeholder="student@example.com" value="${esc(student.email || '')}" /></div>
+          <div class="form-field full"><div class="form-error" id="studentError"></div></div>
+          <div class="form-field full modal-actions">
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary">${onSave ? 'Start Quiz →' : 'Save Details →'}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  document.getElementById('studentForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const f = e.target;
+    const name = f.name.value.trim();
+    if (!name) {
+      document.getElementById('studentError').textContent = 'Please enter your name.';
+      return;
+    }
+    const nextStudent = { name, email: f.email.value.trim() };
+    if (studentKey(nextStudent) !== studentKey(student)) {
+      student = nextStudent;
+      saveStudent(student);
+      progress = loadProgressFor(student);
+      recordStudentProgress();
+    } else {
+      student = nextStudent;
+      saveStudent(student);
+    }
+    const cb = state.afterStudentSave;
+    state.afterStudentSave = null;
+    closeStudentModal();
+    toast(`Welcome, ${name}! 👋`);
+    render();
+    if (cb) cb();
+  });
+  document.getElementById('stName').focus();
+}
+
+function closeStudentModal() {
+  modalRoot.innerHTML = '';
+  state.afterStudentSave = null;
 }
 
 function confetti() {
@@ -72,6 +143,149 @@ function confetti() {
   }
   document.body.appendChild(layer);
   setTimeout(() => layer.remove(), 3600);
+}
+
+function recordStudentProgress(progressData = progress, profile = student) {
+  if (!profile.name) return;
+  const records = loadStudentRecords();
+  const key = studentKey(profile);
+  const prev = records[key] || {};
+  records[key] = {
+    ...prev,
+    name: profile.name,
+    email: profile.email || '',
+    modulesDone: { ...(progressData.modulesDone || {}) },
+    quizBest: { ...(progressData.quizBest || {}) },
+    modulesCompleted: MODULES.filter(m => (progressData.modulesDone || {})[m.id]).length,
+    grandBest: progressData.grandBest || 0,
+    moduleStatuses: MODULES.map(m =>
+      (progressData.modulesDone || {})[m.id]
+        ? `Completed (${(progressData.quizBest || {})[m.id] || 0}/15)`
+        : (progressData.quizBest || {})[m.id]
+          ? `In progress (${(progressData.quizBest || {})[m.id]}/15)`
+          : 'Not completed'
+    )
+  };
+  saveStudentRecords(records);
+}
+
+function summaryFromRecord(profile, rec) {
+  return {
+    'Student Name': profile.name || '',
+    'Email (Optional)': profile.email || '',
+    'Modules Completed (Count)': rec.modulesCompleted || 0,
+    'Grand Challenge Best': rec.grandBest || 0,
+    'Total Submissions': rec.resultsCount || 0,
+    'Last Submitted At': rec.lastSubmittedAt || '',
+    'Completed Modules': MODULES.filter((m, i) => rec.moduleStatuses && String(rec.moduleStatuses[i]).startsWith('Completed')).map(m => m.title).join('; ') || 'None',
+    moduleHeaders: MODULES.map((m, i) => `M${i + 1}: ${m.title}`),
+    moduleStatuses: rec.moduleStatuses || MODULES.map(() => 'Not completed')
+  };
+}
+
+function buildSummary() {
+  recordStudentProgress();
+  return summaryFromRecord(student, loadStudentRecords()[studentKey(student)] || {});
+}
+
+function buildSummaryForRow(row) {
+  const profile = {
+    name: row['Student Name'],
+    email: row['Email (Optional)']
+  };
+  const rec = loadStudentRecords()[studentKey(profile)];
+  if (rec) return summaryFromRecord(profile, rec);
+  const completed = String(row['Completed Modules'] || '');
+  return {
+    ...profile,
+    'Modules Completed (Count)': row['Modules Completed (Count)'] || 0,
+    'Grand Challenge Best': 0,
+    'Total Submissions': 1,
+    'Last Submitted At': row['Submitted At (ISO)'] || '',
+    'Completed Modules': completed || 'None',
+    moduleHeaders: MODULES.map((m, i) => `M${i + 1}: ${m.title}`),
+    moduleStatuses: MODULES.map(m => completed.includes(m.title) ? 'Completed' : 'Not completed')
+  };
+}
+
+function openProjectLinkModal(projectId) {
+  const p = getProject(projectId);
+  if (!p) return;
+  const current = projectScratchId(projectId);
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-action="close-modal-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-label="Scratch project link">
+        <h2>🔗 Scratch Project Link</h2>
+        <p>Paste the Scratch project URL or just its project ID for <strong>${esc(p.title)}</strong>. Example: https://scratch.mit.edu/projects/1449209702</p>
+        <form id="projectLinkForm" class="form-grid">
+          <div class="form-field full">
+            <label for="prLink">Project URL or ID</label>
+            <input id="prLink" name="link" placeholder="https://scratch.mit.edu/projects/1449209702" value="${current ? `https://scratch.mit.edu/projects/${current}` : ''}" />
+          </div>
+          <div class="form-field full"><div class="form-error" id="projectLinkError"></div></div>
+          <div class="form-field full modal-actions">
+            ${loadProjectLinks()[projectId] ? `<button type="button" class="btn btn-ghost" data-action="remove-project-link" data-id="${esc(projectId)}">Remove</button>` : ''}
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-blue">Save & Preview →</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  document.getElementById('projectLinkForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const id = normalizeScratchId(e.target.link.value);
+    if (!id) {
+      document.getElementById('projectLinkError').textContent = 'Enter a valid Scratch project link or numeric project ID.';
+      return;
+    }
+    const links = loadProjectLinks();
+    links[projectId] = id;
+    saveProjectLinks(links);
+    closeStudentModal();
+    toast('Scratch project embedded ✓');
+    render();
+  });
+  document.getElementById('prLink').focus();
+}
+
+function openAllProjectLinksModal() {
+  const overrides = loadProjectLinks();
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-action="close-modal-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-label="All Scratch project links" style="width:min(660px,100%)">
+        <h2>🔗 All 10 Scratch Project Links</h2>
+        <p>Paste each project URL (e.g. https://scratch.mit.edu/projects/1449209702) or just the numeric ID. Links are saved on this browser and appear as playable embeds on each project page.</p>
+        <form id="allProjectLinksForm" class="form-grid">
+          ${PROJECTS.map(p => {
+            const current = projectScratchId(p.id);
+            return `<div class="form-field full">
+              <label for="link-${esc(p.id)}">Project ${p.num}: ${esc(p.title)}</label>
+              <input id="link-${esc(p.id)}" data-project-id="${esc(p.id)}" placeholder="https://scratch.mit.edu/projects/..." value="${current ? `https://scratch.mit.edu/projects/${current}` : ''}" />
+            </div>`;
+          }).join('')}
+          <div class="form-field full modal-actions">
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-blue">Save All Links ✓</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  document.getElementById('allProjectLinksForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const links = { ...overrides };
+    let count = 0;
+    e.target.querySelectorAll('[data-project-id]').forEach(input => {
+      const id = normalizeScratchId(input.value);
+      if (id) { links[input.dataset.projectId] = id; count++; }
+      else delete links[input.dataset.projectId];
+    });
+    saveProjectLinks(links);
+    closeStudentModal();
+    toast(`${count} project link(s) saved ✓`);
+    render();
+  });
 }
 
 function getModule(id) { return MODULES.find(m => m.id === id); }
@@ -118,6 +332,7 @@ function render() {
     case 'quiz': app.innerHTML = viewQuizHub(); break;
     case 'quizRun': app.innerHTML = viewQuizRun(); break;
     case 'quizResult': app.innerHTML = viewQuizResult(); break;
+    case 'records': app.innerHTML = viewRecords(); break;
     default: app.innerHTML = viewHome();
   }
 }
@@ -266,7 +481,7 @@ function viewModuleDetail() {
         ${lesson.tip ? `<div class="callout">💡 ${esc(lesson.tip)}</div>` : ''}
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn ${isRead ? 'btn-ghost' : 'btn-green'} btn-sm" data-action="mark-lesson" data-id="${m.id}" data-idx="${idx}">${isRead ? '✓ Page read' : 'Mark page as read'}</button>
-          ${idx < m.lessons.length - 1 ? `<button class="btn btn-blue btn-sm" data-action="lesson" data-id="${m.id}" data-idx="${idx + 1}">Next page →</button>` : `<button class="btn btn-purple btn-sm" data-action="start-module-quiz" data-id="${m.id}">Take the 15-question Quiz →</button>`}
+          ${idx < m.lessons.length - 1 ? `<button class="btn btn-blue btn-sm" data-action="lesson" data-id="${m.id}" data-idx="${idx + 1}">Next page →</button>` : `<button class="btn btn-purple btn-sm" data-action="start-module-quiz" data-id="${m.id}" data-origin="module">Take the 15-question Quiz →</button>`}
         </div>
       </div>
     </div>
@@ -291,6 +506,7 @@ function projectCardHtml(p) {
       <div class="meta-row">
         <span class="badge ${p.level.toLowerCase()}">${p.level === 'Beginner' ? '🟢' : p.level === 'Intermediate' ? '🟡' : '🔴'} ${p.level}</span>
         <span class="meta-pill">⏱ ${p.time}</span>
+        ${projectScratchId(p.id) ? '<span class="badge progress">▶ Example ready</span>' : ''}
       </div>
       <div class="card-actions">
         <button class="btn btn-blue btn-sm" data-action="open-project" data-id="${p.id}">Open Project</button>
@@ -313,6 +529,15 @@ function viewProjects() {
     <div class="section-head">
       <div><h2>🎮 Now build real games!</h2><p>Pick a project, follow the steps in Scratch, then try the Level Up challenge.</p></div>
       <button class="btn btn-purple btn-sm" data-nav="quiz">🏆 All Quizzes</button>
+    </div>
+    <div class="student-card">
+      <div class="module-icon" style="background:#eaf3ff">▶</div>
+      <div>
+        <h3>${projectLinkCount()}/10 Example Projects Ready to Watch</h3>
+        <p>Add your Scratch project links in project.js or directly here to embed playable games on each project page.</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn btn-blue btn-sm" data-action="edit-all-project-links">🔗 Manage All Links</button>
     </div>
     <div class="search-row">
       <input class="search-input" id="projectSearch" type="search" placeholder="Search projects…" value="${esc(state.projectSearch)}" />
@@ -345,6 +570,7 @@ function viewProjectDetail() {
         ${projectComplete(p.id) ? '✓ Project Completed' : 'Mark project complete'}
       </button>
     </div>
+    ${renderProjectEmbed(p)}
     <div class="grid grid-2" style="margin-top:20px">
       <div class="card">
         <h3 style="margin:0 0 14px">🛠 Build it step by step</h3>
@@ -364,7 +590,21 @@ function viewProjectDetail() {
 function viewQuizHub() {
   const passed = MODULES.filter(m => quizPassed(m.id)).length;
   const accuracy = progress.totalAnswered ? Math.round((progress.totalCorrect / progress.totalAnswered) * 100) : 0;
+  const savedResults = loadResults();
+  const pendingCount = savedResults.filter(r => r.syncStatus !== 'sent').length;
   return `
+    <div class="student-card">
+      <div class="module-icon">🧒</div>
+      <div>
+        <h3>${student.name ? esc(student.name) : 'Add your student details'}</h3>
+        <p>${student.name ? esc(student.email || 'Name saved • email is optional') + ' • ' + passed + '/10 modules completed' : 'You will be asked for your name (and optional email) before starting any quiz.'}</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn btn-ghost btn-sm" data-action="edit-student">${student.name ? '✏ Edit Details' : 'Fill Details'}</button>
+      <button class="btn btn-purple btn-sm" data-nav="records">📋 Student Records</button>
+      ${savedResults.length ? `<button class="btn btn-green btn-sm" data-action="download-results">⬇ Download CSV</button>` : ''}
+      ${SHEETS_WEB_APP_URL && pendingCount ? `<button class="btn btn-blue btn-sm" data-action="retry-sync">🔄 Sync ${pendingCount} Pending</button>` : ''}
+    </div>
     <div class="quiz-hub-hero">
       <div>
         <h1>🏆 Quiz Hub — All Quizzes</h1>
@@ -418,7 +658,61 @@ function viewQuizHub() {
   `;
 }
 
-function startModuleQuiz(id) {
+function viewRecords() {
+  const all = Object.values(loadStudentRecords()).sort((a, b) => (b.lastSubmittedAt || '').localeCompare(a.lastSubmittedAt || ''));
+  const results = loadResults();
+  return `
+    <div class="section-head">
+      <div><h2>📋 Student Records — Completed Modules</h2><p>Every candidate's name, optional email, quiz submissions, and which of the 10 modules they completed.</p></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn btn-green btn-sm" data-action="download-records">⬇ Records CSV</button>
+        <button class="btn btn-ghost btn-sm" data-action="download-results">⬇ Results CSV</button>
+      </div>
+    </div>
+    ${!all.length ? `<div class="card"><h3 style="margin:0 0 6px">No student records yet</h3><p style="margin:0;color:var(--muted);font-weight:700">Take any quiz to create the first student record.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-nav="quiz">Go to Quiz Hub →</button></div>` : `
+      <div class="grid" style="gap:14px">
+        ${all.map(r => {
+          const statuses = r.moduleStatuses || MODULES.map(() => 'Not completed');
+          return `<div class="card">
+            <div class="module-top" style="margin-bottom:12px">
+              <div class="module-icon" style="background:#eaf3ff">🧒</div>
+              <div>
+                <h3>${esc(r.name)} ${r.email ? `<span class="small" style="font-weight:700">· ${esc(r.email)}</span>` : ''}</h3>
+                <div class="meta-row">
+                  <span class="badge pass">${r.modulesCompleted || 0}/10 modules completed</span>
+                  <span class="meta-pill">${r.resultsCount || 0} submission(s)</span>
+                  <span class="meta-pill">Grand: ${r.grandBest || 0}/20</span>
+                  ${r.lastSubmittedAt ? `<span class="meta-pill">Last: ${esc(new Date(r.lastSubmittedAt).toLocaleString())}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="progress-bar green" style="margin-bottom:12px"><i style="width:${((r.modulesCompleted || 0) / 10) * 100}%"></i></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${MODULES.map((m, i) => `<span class="badge ${String(statuses[i]).startsWith('Completed') ? 'pass' : String(statuses[i]).startsWith('In progress') ? 'progress' : 'none'}" title="${esc(statuses[i])}">M${i + 1}: ${String(statuses[i]).startsWith('Completed') ? '✓' : String(statuses[i]).startsWith('In progress') ? '◐' : '–'} ${esc(m.title)}</span>`).join('')}
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    `}
+    ${results.length ? `<div class="section-head"><div><h2>🧾 Recent Quiz Submissions</h2><p>${results.length} saved result(s) — marks, percentage and submission date/time.</p></div></div>
+      <div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.88rem;font-weight:700">
+        <thead><tr style="text-align:left;color:var(--muted);border-bottom:2px solid var(--line)">
+          <th style="padding:8px">Student</th><th style="padding:8px">Quiz</th><th style="padding:8px">Marks</th><th style="padding:8px">%</th><th style="padding:8px">Result</th><th style="padding:8px">Date & Time</th><th style="padding:8px">Sync</th>
+        </tr></thead><tbody>
+          ${results.slice(0, 40).map(r => `<tr style="border-bottom:1px solid var(--line)">
+            <td style="padding:8px">${esc(r['Student Name'])}${r['Email (Optional)'] ? `<br><span class="small">${esc(r['Email (Optional)'])}</span>` : ''}</td>
+            <td style="padding:8px">${esc(r['Quiz'])}</td>
+            <td style="padding:8px">${esc(r['Marks'])}/${esc(r['Total Marks'])}</td>
+            <td style="padding:8px">${esc(r['Percentage'])}</td>
+            <td style="padding:8px"><span class="badge ${r['Result'] === 'Pass' ? 'pass' : 'none'}">${esc(r['Result'])}</span></td>
+            <td style="padding:8px">${esc(r['Date'])} ${esc(r['Time'])}</td>
+            <td style="padding:8px">${r.syncStatus === 'sent' ? '✅ Sheet' : '📝 Local'}</td>
+          </tr>`).join('')}
+        </tbody></table></div>` : ''}
+  `;
+}
+
+function startModuleQuiz(id, origin = 'quiz') {
   const m = getModule(id);
   if (!m) return;
   state.quiz = {
@@ -428,7 +722,7 @@ function startModuleQuiz(id) {
     icon: m.icon,
     questions: m.questions.map(q => ({ ...q, moduleTitle: m.title }))
   };
-  beginQuiz('quiz');
+  ensureStudent(() => beginQuiz(origin));
 }
 
 function startGrandQuiz() {
@@ -444,7 +738,11 @@ function startGrandQuiz() {
     icon: '🌟',
     questions: picked.sort(() => Math.random() - 0.5)
   };
-  beginQuiz('quiz');
+  ensureStudent(() => beginQuiz('quiz'));
+}
+
+function ensureStudent(then) {
+  openStudentModal(then);
 }
 
 function beginQuiz(origin) {
@@ -452,6 +750,7 @@ function beginQuiz(origin) {
   state.quizIndex = 0;
   state.answers = new Array(state.quiz.questions.length).fill(null);
   state.locked = false;
+  state.quizStartedAt = Date.now();
   go('quizRun');
 }
 
@@ -518,7 +817,35 @@ function viewQuizRun() {
   `;
 }
 
-function finishQuiz() {
+function buildResultRow(quiz, score, total, passMark, passed) {
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const secs = Math.max(0, Math.round((Date.now() - state.quizStartedAt) / 1000));
+  const attempt = quiz.mode === 'module' ? (progress.quizAttempts[quiz.moduleId] || 0) + 1 : undefined;
+  return {
+    'Submission ID': `SC-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    'Submitted At (ISO)': now.toISOString(),
+    'Date': date,
+    'Time': time,
+    'Student Name': student.name || '',
+    'Email (Optional)': student.email || '',
+    'Quiz': quiz.title,
+    'Mode': quiz.mode === 'grand' ? 'Grand Challenge (All Modules)' : 'Module Quiz',
+    'Marks': score,
+    'Total Marks': total,
+    'Percentage': `${Math.round((score / total) * 100)}%`,
+    'Result': passed ? 'Pass' : 'Fail',
+    'Time Taken': `${Math.floor(secs / 60)}m ${secs % 60}s`,
+    'Attempt No.': attempt === undefined ? '' : attempt,
+    'Modules Completed (Count)': MODULES.filter(m => moduleComplete(m.id)).length,
+    'Completed Modules': MODULES.filter(m => moduleComplete(m.id)).map(m => m.title).join('; ') || 'None',
+    'syncStatus': 'pending'
+  };
+}
+
+async function finishQuiz() {
   const quiz = state.quiz;
   const total = quiz.questions.length;
   const score = state.answers.reduce((n, a, i) => n + (a === quiz.questions[i].a ? 1 : 0), 0);
@@ -540,9 +867,23 @@ function finishQuiz() {
     progress.grandBest = score;
   }
   saveProgress();
+  const nowIso = new Date().toISOString();
+  const records = loadStudentRecords();
+  const recKey = studentKey(student);
+  const prevRec = records[recKey] || {};
+  records[recKey] = { ...prevRec, resultsCount: (prevRec.resultsCount || 0) + 1, lastSubmittedAt: nowIso };
+  saveStudentRecords(records);
+  recordStudentProgress();
+
   if (passed) confetti();
   state.quizResult = { score, total, passMark, passed };
+  state.submitStatus = { status: 'sending', message: 'Saving your result to the Google Sheet…' };
   go('quizResult');
+
+  const row = buildResultRow(quiz, score, total, passMark, passed);
+  const outcome = await submitQuizResult(row, buildSummary());
+  state.submitStatus = outcome;
+  if (state.view === 'quizResult') render();
 }
 
 function viewQuizResult() {
@@ -550,9 +891,17 @@ function viewQuizResult() {
   const r = state.quizResult;
   if (!quiz || !r) return viewQuizHub();
   const pct = Math.round((r.score / r.total) * 100);
+  const s = state.submitStatus;
+  const statusHtml = s ? `<div class="submit-status ${s.status}">
+    <span>${s.status === 'sent' ? '✅' : s.status === 'sending' ? '⏳' : '📝'}</span>
+    <span>${esc(s.message)}</span>
+    <span class="spacer"></span>
+    ${s.status !== 'sent' && SHEETS_WEB_APP_URL ? `<button class="btn btn-ghost btn-sm" data-action="retry-sync">🔄 Retry</button>` : ''}
+  </div>` : '';
   return `
     <div class="back-row breadcrumb"><button data-action="exit-quiz">← Back to Quiz Hub</button> / Results</div>
     <div class="quiz-shell">
+      ${statusHtml}
       <div class="card result-card">
         <div class="result-emoji">${r.passed ? '🎉' : '💪'}</div>
         <p class="result-score ${r.passed ? 'pass' : ''}">${r.score} / ${r.total}</p>
@@ -605,7 +954,7 @@ function nextQuestion() {
   }
 }
 
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   const nav = e.target.closest('[data-nav]');
   if (nav) { go(nav.dataset.nav); return; }
 
@@ -639,12 +988,35 @@ document.addEventListener('click', e => {
       break;
     }
     case 'filter-projects': state.projectFilter = el.dataset.filter; render(); break;
-    case 'start-module-quiz': startModuleQuiz(id); break;
+    case 'start-module-quiz': startModuleQuiz(id, el.dataset.origin || 'quiz'); break;
     case 'start-grand-quiz': startGrandQuiz(); break;
     case 'answer': answerQuestion(Number(el.dataset.idx)); break;
     case 'next-question': nextQuestion(); break;
     case 'retry-quiz': beginQuiz(state.quizOrigin); break;
     case 'exit-quiz': go(state.quiz.mode === 'module' ? state.quizOrigin : 'quiz'); break;
+    case 'edit-student': openStudentModal(); break;
+    case 'edit-project-link': openProjectLinkModal(id); break;
+    case 'edit-all-project-links': openAllProjectLinksModal(); break;
+    case 'remove-project-link': {
+      const links = loadProjectLinks();
+      delete links[id];
+      saveProjectLinks(links);
+      closeStudentModal();
+      toast('Link removed');
+      render();
+      break;
+    }
+    case 'close-modal': closeStudentModal(); break;
+    case 'close-modal-bg': if (e.target === el) closeStudentModal(); break;
+    case 'download-results': if (downloadResultsCsv()) toast('Results CSV downloaded ⬇'); break;
+    case 'download-records': if (downloadRecordsCsv(MODULES.map(m => m.title))) toast('Student records CSV downloaded ⬇'); break;
+    case 'retry-sync': {
+      const outcome = await retryPendingResults(buildSummaryForRow);
+      toast(outcome.message);
+      if (state.view === 'quizResult') state.submitStatus = { status: outcome.sent ? 'sent' : 'failed', message: outcome.message };
+      render();
+      break;
+    }
   }
 });
 
@@ -665,4 +1037,5 @@ document.addEventListener('keydown', e => {
   if (key in map) { e.preventDefault(); answerQuestion(map[key]); }
 });
 
+if (student.name) recordStudentProgress();
 render();
