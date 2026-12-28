@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ScratchProgrammingCourse — Learn blocks, build games, become a coder!</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <button class="brand" data-nav="home" type="button">
+        <span class="brand-logo">🐱</span>
+        <span class="brand-text">Scratch<span>Programming</span>Course</span>
+      </button>
+      <nav class="tabs" aria-label="Main navigation">
+        <button class="tab" data-nav="home" type="button">Home</button>
+        <button class="tab" data-nav="modules" type="button">Modules</button>
+        <button class="tab" data-nav="projects" type="button">Projects</button>
+        <button class="tab" data-nav="quiz" type="button">Quiz</button>
+      </nav>
+      <div class="top-progress" id="topProgress" title="Modules and projects completed"></div>
+    </div>
+  </header>
+
+  <main id="app" class="wrap"></main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>Made for young coders 🐱 Open Scratch, click the green flag, and start</span>
+      <div class="footer-links">
+        <button data-nav="modules" type="button">Modules</button>
+        <button data-nav="projects" type="button">Projects</button>
+        <button data-nav="quiz" type="button">All Quizzes</button>
+      </div>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
