@@ -1,4 +1,4 @@
-const SHEETS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxmXZ7aejYvolk_q3edO5bKO7W2PIVjOktcK9q8L7BDNmU0cBogPf8Zg2q2DPb2o27N5Q/exec';
+const SHEETS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbycqcl6AMe2CEgSG_maUAJa6SFy6hKI65Tya5hVu5zTWOMCqrXT6uz0cBIAI36ztBnpeQ/exec';
 
 const RESULTS_STORAGE_KEY = 'scratch_course_quiz_results_v1';
 const STUDENT_STORAGE_KEY = 'scratch_course_student_v1';
@@ -95,24 +95,11 @@ async function retryPendingResults(buildSummaryForRow) {
   return { sent, total: pending.length, message: `Synced ${sent} of ${pending.length} result(s)` };
 }
 
-function downloadResultsCsv() {
-  const rows = loadResults();
+function downloadResultsCsv(onlyKey) {
+  const rows = loadResults().filter(r => !onlyKey || studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === onlyKey);
   if (!rows.length) return false;
   const headers = Object.keys(rows[0]).filter(k => k !== 'syncStatus');
-  downloadCsv(headers, rows.map(r => headers.map(h => r[h] ?? '')), 'scratch-quiz-results.csv');
-  return true;
-}
-
-function downloadRecordsCsv(moduleTitles) {
-  const records = Object.values(loadStudentRecords());
-  if (!records.length) return false;
-  const headers = ['Student Name', 'Email (Optional)', 'Modules Completed (Count)', 'Grand Challenge Best', 'Total Submissions', 'Last Submitted At', ...moduleTitles];
-  const rows = records.map(r => [
-    r.name, r.email,
-    r.modulesCompleted, r.grandBest, r.resultsCount, r.lastSubmittedAt,
-    ...moduleTitles.map((_, i) => r.moduleStatuses && r.moduleStatuses[i] ? r.moduleStatuses[i] : '')
-  ]);
-  downloadCsv(headers, rows, 'scratch-student-records.csv');
+  downloadCsv(headers, rows.map(r => headers.map(h => r[h] ?? '')), 'scratch-my-results.csv');
   return true;
 }
 

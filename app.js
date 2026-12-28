@@ -332,7 +332,7 @@ function render() {
     case 'quiz': app.innerHTML = viewQuizHub(); break;
     case 'quizRun': app.innerHTML = viewQuizRun(); break;
     case 'quizResult': app.innerHTML = viewQuizResult(); break;
-    case 'records': app.innerHTML = viewRecords(); break;
+    case 'myResults': app.innerHTML = viewMyResults(); break;
     default: app.innerHTML = viewHome();
   }
 }
@@ -590,7 +590,7 @@ function viewProjectDetail() {
 function viewQuizHub() {
   const passed = MODULES.filter(m => quizPassed(m.id)).length;
   const accuracy = progress.totalAnswered ? Math.round((progress.totalCorrect / progress.totalAnswered) * 100) : 0;
-  const savedResults = loadResults();
+  const savedResults = loadResults().filter(r => studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === studentKey(student));
   const pendingCount = savedResults.filter(r => r.syncStatus !== 'sent').length;
   return `
     <div class="student-card">
@@ -601,8 +601,8 @@ function viewQuizHub() {
       </div>
       <div class="spacer"></div>
       <button class="btn btn-ghost btn-sm" data-action="edit-student">${student.name ? '✏ Edit Details' : 'Fill Details'}</button>
-      <button class="btn btn-purple btn-sm" data-nav="records">📋 Student Records</button>
-      ${savedResults.length ? `<button class="btn btn-green btn-sm" data-action="download-results">⬇ Download CSV</button>` : ''}
+      <button class="btn btn-purple btn-sm" data-nav="myResults">📋 My Results</button>
+      ${savedResults.length ? `<button class="btn btn-green btn-sm" data-action="download-results">⬇ Download My Results</button>` : ''}
       ${SHEETS_WEB_APP_URL && pendingCount ? `<button class="btn btn-blue btn-sm" data-action="retry-sync">🔄 Sync ${pendingCount} Pending</button>` : ''}
     </div>
     <div class="quiz-hub-hero">
@@ -658,49 +658,46 @@ function viewQuizHub() {
   `;
 }
 
-function viewRecords() {
-  const all = Object.values(loadStudentRecords()).sort((a, b) => (b.lastSubmittedAt || '').localeCompare(a.lastSubmittedAt || ''));
-  const results = loadResults();
+function viewMyResults() {
+  if (!student.name) {
+    return `<div class="section-head"><div><h2>📋 My Results</h2><p>Your own quiz marks, completed modules, and submission history.</p></div></div>
+      <div class="card"><h3 style="margin:0 0 6px">Add your details to see your results</h3><p style="margin:0;color:var(--muted);font-weight:700">Enter your name (and optional email) before starting a quiz.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-action="edit-student">Fill Details</button></div>`;
+  }
+  const key = studentKey(student);
+  const rec = loadStudentRecords()[key] || {};
+  const statuses = rec.moduleStatuses || MODULES.map(() => 'Not completed');
+  const results = loadResults().filter(r => studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === key);
   return `
     <div class="section-head">
-      <div><h2>📋 Student Records — Completed Modules</h2><p>Every candidate's name, optional email, quiz submissions, and which of the 10 modules they completed.</p></div>
+      <div><h2>📋 My Results</h2><p>Only your own quiz submissions and completed modules. ${esc(student.name)}${student.email ? ` · ${esc(student.email)}` : ''}</p></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn btn-green btn-sm" data-action="download-records">⬇ Records CSV</button>
-        <button class="btn btn-ghost btn-sm" data-action="download-results">⬇ Results CSV</button>
+        ${results.length ? `<button class="btn btn-green btn-sm" data-action="download-results">⬇ Download My Results</button>` : ''}
       </div>
     </div>
-    ${!all.length ? `<div class="card"><h3 style="margin:0 0 6px">No student records yet</h3><p style="margin:0;color:var(--muted);font-weight:700">Take any quiz to create the first student record.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-nav="quiz">Go to Quiz Hub →</button></div>` : `
-      <div class="grid" style="gap:14px">
-        ${all.map(r => {
-          const statuses = r.moduleStatuses || MODULES.map(() => 'Not completed');
-          return `<div class="card">
-            <div class="module-top" style="margin-bottom:12px">
-              <div class="module-icon" style="background:#eaf3ff">🧒</div>
-              <div>
-                <h3>${esc(r.name)} ${r.email ? `<span class="small" style="font-weight:700">· ${esc(r.email)}</span>` : ''}</h3>
-                <div class="meta-row">
-                  <span class="badge pass">${r.modulesCompleted || 0}/10 modules completed</span>
-                  <span class="meta-pill">${r.resultsCount || 0} submission(s)</span>
-                  <span class="meta-pill">Grand: ${r.grandBest || 0}/20</span>
-                  ${r.lastSubmittedAt ? `<span class="meta-pill">Last: ${esc(new Date(r.lastSubmittedAt).toLocaleString())}</span>` : ''}
-                </div>
-              </div>
-            </div>
-            <div class="progress-bar green" style="margin-bottom:12px"><i style="width:${((r.modulesCompleted || 0) / 10) * 100}%"></i></div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              ${MODULES.map((m, i) => `<span class="badge ${String(statuses[i]).startsWith('Completed') ? 'pass' : String(statuses[i]).startsWith('In progress') ? 'progress' : 'none'}" title="${esc(statuses[i])}">M${i + 1}: ${String(statuses[i]).startsWith('Completed') ? '✓' : String(statuses[i]).startsWith('In progress') ? '◐' : '–'} ${esc(m.title)}</span>`).join('')}
-            </div>
-          </div>`;
-        }).join('')}
+    <div class="card">
+      <div class="module-top" style="margin-bottom:12px">
+        <div class="module-icon" style="background:#eaf3ff">🧒</div>
+        <div>
+          <h3>${esc(student.name)} ${student.email ? `<span class="small" style="font-weight:700">· ${esc(student.email)}</span>` : ''}</h3>
+          <div class="meta-row">
+            <span class="badge pass">${rec.modulesCompleted || 0}/10 modules completed</span>
+            <span class="meta-pill">${results.length} submission(s)</span>
+            <span class="meta-pill">Grand: ${rec.grandBest || 0}/20</span>
+            ${rec.lastSubmittedAt ? `<span class="meta-pill">Last: ${esc(new Date(rec.lastSubmittedAt).toLocaleString())}</span>` : ''}
+          </div>
+        </div>
       </div>
-    `}
-    ${results.length ? `<div class="section-head"><div><h2>🧾 Recent Quiz Submissions</h2><p>${results.length} saved result(s) — marks, percentage and submission date/time.</p></div></div>
+      <div class="progress-bar green" style="margin-bottom:12px"><i style="width:${((rec.modulesCompleted || 0) / 10) * 100}%"></i></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${MODULES.map((m, i) => `<span class="badge ${String(statuses[i]).startsWith('Completed') ? 'pass' : String(statuses[i]).startsWith('In progress') ? 'progress' : 'none'}" title="${esc(statuses[i])}">M${i + 1}: ${String(statuses[i]).startsWith('Completed') ? '✓' : String(statuses[i]).startsWith('In progress') ? '◐' : '–'} ${esc(m.title)}</span>`).join('')}
+      </div>
+    </div>
+    ${results.length ? `<div class="section-head"><div><h2>🧾 My Quiz Submissions</h2><p>${results.length} saved result(s) — marks, percentage and submission date/time.</p></div></div>
       <div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.88rem;font-weight:700">
         <thead><tr style="text-align:left;color:var(--muted);border-bottom:2px solid var(--line)">
-          <th style="padding:8px">Student</th><th style="padding:8px">Quiz</th><th style="padding:8px">Marks</th><th style="padding:8px">%</th><th style="padding:8px">Result</th><th style="padding:8px">Date & Time</th><th style="padding:8px">Sync</th>
+          <th style="padding:8px">Quiz</th><th style="padding:8px">Marks</th><th style="padding:8px">%</th><th style="padding:8px">Result</th><th style="padding:8px">Date & Time</th><th style="padding:8px">Sync</th>
         </tr></thead><tbody>
           ${results.slice(0, 40).map(r => `<tr style="border-bottom:1px solid var(--line)">
-            <td style="padding:8px">${esc(r['Student Name'])}${r['Email (Optional)'] ? `<br><span class="small">${esc(r['Email (Optional)'])}</span>` : ''}</td>
             <td style="padding:8px">${esc(r['Quiz'])}</td>
             <td style="padding:8px">${esc(r['Marks'])}/${esc(r['Total Marks'])}</td>
             <td style="padding:8px">${esc(r['Percentage'])}</td>
@@ -708,7 +705,7 @@ function viewRecords() {
             <td style="padding:8px">${esc(r['Date'])} ${esc(r['Time'])}</td>
             <td style="padding:8px">${r.syncStatus === 'sent' ? '✅ Sheet' : '📝 Local'}</td>
           </tr>`).join('')}
-        </tbody></table></div>` : ''}
+        </tbody></table></div>` : `<div class="card"><h3 style="margin:0 0 6px">No quiz submissions yet</h3><p style="margin:0;color:var(--muted);font-weight:700">Take any quiz to see your results here.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-nav="quiz">Go to Quiz Hub →</button></div>`}
   `;
 }
 
@@ -1008,8 +1005,7 @@ document.addEventListener('click', async e => {
     }
     case 'close-modal': closeStudentModal(); break;
     case 'close-modal-bg': if (e.target === el) closeStudentModal(); break;
-    case 'download-results': if (downloadResultsCsv()) toast('Results CSV downloaded ⬇'); break;
-    case 'download-records': if (downloadRecordsCsv(MODULES.map(m => m.title))) toast('Student records CSV downloaded ⬇'); break;
+    case 'download-results': if (downloadResultsCsv(studentKey(student))) toast('Your results CSV downloaded ⬇'); break;
     case 'retry-sync': {
       const outcome = await retryPendingResults(buildSummaryForRow);
       toast(outcome.message);
