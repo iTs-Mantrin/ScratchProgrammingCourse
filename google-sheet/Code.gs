@@ -19,7 +19,8 @@ const HEADERS = [
   'Time Taken',
   'Attempt No.',
   'Modules Completed (Count)',
-  'Completed Modules'
+  'Completed Modules',
+  'Username'
 ];
 
 const SUMMARY_BASE = [
@@ -29,25 +30,35 @@ const SUMMARY_BASE = [
   'Grand Challenge Best',
   'Total Submissions',
   'Last Submitted At',
-  'Points'
+  'Points',
+  'Username'
 ];
 
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const params = e && e.parameter ? e.parameter : {};
+    if (params.login === '1') {
+      const auth = authenticateStudent_(ss, clean_(params.user), clean_(params.pass));
+      return json_(auth);
+    }
     if (params.all === '1') {
       if (clean_(params.pass) !== ADMIN_PASSWORD) {
         return json_({ ok: false, error: 'Incorrect admin password' });
       }
       return json_({ ok: true, all: true, headers: HEADERS, ...readAllData_(ss) });
     }
+    const user = clean_(params.user);
+    if (user) {
+      const data = readStudentData_(ss, '', user);
+      return json_({ ok: true, username: user, results: data.results, summary: data.summary });
+    }
     const name = clean_(params.name);
     if (name) {
       const data = readStudentData_(ss, name);
       return json_({ ok: true, name: name, results: data.results, summary: data.summary });
     }
-    return json_({ ok: true, spreadsheet: ss.getName(), tabs: [SHEET_TAB, SUMMARY_TAB], headers: HEADERS });
+    return json_({ ok: true, spreadsheet: ss.getName(), tabs: [SHEET_TAB, SUMMARY_TAB, STUDENTS_TAB], headers: HEADERS });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
@@ -55,6 +66,29 @@ function doGet(e) {
 
 function normalizeName_(value) {
   return String(value === undefined || value === null ? '' : value).trim().toLowerCase();
+}
+
+function identityKey_(obj) {
+  const u = clean_(obj['Username'] || obj['UserName']).trim().toLowerCase();
+  return u ? 'u:' + u : 'n:' + normalizeName_(obj['Student Name'] || obj['Name']);
+}
+
+function authenticateStudent_(ss, username, password) {
+  if (!username || !password) return { ok: false, error: 'Username and password are required' };
+  const data = sheetObjects_(ss.getSheetByName(STUDENTS_TAB));
+  const headers = data.headers.map(h => clean_(h).trim().toLowerCase());
+  const nameCol = headers.indexOf('name');
+  const userCol = headers.indexOf('username');
+  const passCol = headers.indexOf('password');
+  if (userCol < 0 || passCol < 0) return { ok: false, error: 'Students tab needs Name, UserName, Password columns' };
+  const targetUser = normalizeName_(username);
+  for (let i = 0; i < data.rows.length; i++) {
+    const values = ss.getSheetByName(STUDENTS_TAB).getDataRange().getValues()[i + 1];
+    if (normalizeName_(values[userCol]) === targetUser && clean_(values[passCol]) === password) {
+      return { ok: true, student: { name: clean_(nameCol >= 0 ? values[nameCol] : username), username: clean_(values[userCol]) } };
+    }
+  }
+  return { ok: false, error: 'Invalid username or password' };
 }
 
 function sheetObjects_(sheet) {
@@ -101,11 +135,11 @@ function mergedStudents_(ss) {
   for (let n = 1; n <= maxNum; n++) allNums.push(n);
   const groups = {};
 
-  const groupFor_ = rawName => {
-    const key = normalizeName_(rawName);
-    if (!key) return null;
+  const groupFor_ = obj => {
+    const key = identityKey_(obj);
+    if (!key || key === 'n:') return null;
     if (!groups[key]) groups[key] = {
-      key: key, display: '', email: '', results: [],
+      key: key, display: '', email: '', username: '', results: [],
       moduleBest: {}, moduleDone: {}, grandBest: 0, lastIso: ''
     };
     return groups[key];
@@ -114,14 +148,16 @@ function mergedStudents_(ss) {
   const touch_ = (g, obj) => {
     const when = clean_(obj['Submitted At (ISO)'] || obj['Last Submitted At']);
     if (when && when > g.lastIso) g.lastIso = when;
-    const nm = clean_(obj['Student Name']);
+    const nm = clean_(obj['Student Name'] || obj['Name']);
     if (nm && (!g.display || when >= g.lastIso)) g.display = nm;
     const em = clean_(obj['Email (Optional)']);
     if (em) g.email = em;
+    const un = clean_(obj['Username'] || obj['UserName']);
+    if (un) g.username = un;
   };
 
   resData.rows.forEach(r => {
-    const g = groupFor_(r['Student Name']);
+    const g = groupFor_(r);
     if (!g) return;
     g.results.push(r);
     touch_(g, r);
@@ -138,7 +174,7 @@ function mergedStudents_(ss) {
   });
 
   sumData.rows.forEach(s => {
-    const g = groupFor_(s['Student Name']);
+    const g = groupFor_(s);
     if (!g) return;
     touch_(g, s);
     g.grandBest = Math.max(g.grandBest, Number(s['Grand Challenge Best']) || 0);
@@ -160,6 +196,7 @@ function mergedStudents_(ss) {
       'Total Submissions': g.results.length,
       'Last Submitted At': g.lastIso,
       'Points': computePoints_(g.results),
+      'Username': g.username,
       moduleHeaders: allNums.map(num => mods.byNum[num] || `M${num}`)
     };
     allNums.forEach(num => {
@@ -173,12 +210,16 @@ function mergedStudents_(ss) {
   }).sort((a, b) => String(b['Last Submitted At']).localeCompare(String(a['Last Submitted At'])));
 }
 
-function readStudentData_(ss, name) {
-  const target = normalizeName_(name);
-  if (!target) return { results: [], summary: null };
+function readStudentData_(ss, name, username) {
+  const targetUser = clean_(username).trim().toLowerCase();
+  const targetName = normalizeName_(name);
+  if (!targetUser && !targetName) return { results: [], summary: null };
   const resData = sheetObjects_(ss.getSheetByName(SHEET_TAB));
-  const results = resData.rows.filter(r => normalizeName_(r['Student Name']) === target);
-  const summary = mergedStudents_(ss).filter(s => normalizeName_(s['Student Name']) === target)[0] || null;
+  const match_ = obj => targetUser
+    ? clean_(obj['Username'] || obj['UserName']).trim().toLowerCase() === targetUser
+    : normalizeName_(obj['Student Name']) === targetName;
+  const results = resData.rows.filter(match_);
+  const summary = mergedStudents_(ss).filter(match_)[0] || null;
   return { results: results, summary: summary };
 }
 

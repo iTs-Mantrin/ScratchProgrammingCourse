@@ -3,9 +3,59 @@ const SHEETS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxO5FQSfxa6o
 const RESULTS_STORAGE_KEY = 'scratch_course_quiz_results_v1';
 const STUDENT_STORAGE_KEY = 'scratch_course_student_v1';
 const RECORDS_STORAGE_KEY = 'scratch_course_student_records_v1';
+const LOGIN_STORAGE_KEY = 'scratch_course_login_v1';
 
 function studentKey(s) {
   return (s.name || '').trim().toLowerCase();
+}
+
+function loadLogin() {
+  try {
+    return JSON.parse(localStorage.getItem(LOGIN_STORAGE_KEY) || 'null') || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLogin(login) {
+  localStorage.setItem(LOGIN_STORAGE_KEY, JSON.stringify(login));
+}
+
+function clearLogin() {
+  localStorage.removeItem(LOGIN_STORAGE_KEY);
+}
+
+function identityOf(obj) {
+  const u = String(obj['Username'] || obj['UserName'] || '').trim().toLowerCase();
+  return u ? `u:${u}` : `n:${studentKey({ name: obj['Student Name'] || obj.name })}`;
+}
+
+async function authenticateStudent(username, password) {
+  if (!SHEETS_WEB_APP_URL) return { ok: false, message: 'Sheet URL not configured' };
+  try {
+    const res = await fetch(`${SHEETS_WEB_APP_URL}?login=1&user=${encodeURIComponent(username)}&pass=${encodeURIComponent(password)}`, { method: 'GET' });
+    const text = await res.text();
+    let parsed = {};
+    try { parsed = JSON.parse(text); } catch {}
+    if (res.ok && parsed.ok && parsed.student) return { ok: true, student: parsed.student };
+    return { ok: false, message: parsed.error || `Sheet returned ${res.status}` };
+  } catch (err) {
+    return { ok: false, message: String(err.message || err) };
+  }
+}
+
+async function fetchStudentProgress(username) {
+  if (!SHEETS_WEB_APP_URL || !username) return { ok: false, results: [], summary: null, message: 'Sheet URL or username missing' };
+  try {
+    const res = await fetch(`${SHEETS_WEB_APP_URL}?user=${encodeURIComponent(username)}`, { method: 'GET' });
+    const text = await res.text();
+    let parsed = {};
+    try { parsed = JSON.parse(text); } catch {}
+    if (res.ok && parsed.ok && (Array.isArray(parsed.results) || parsed.summary)) return { ok: true, results: parsed.results || [], summary: parsed.summary || null };
+    return { ok: false, results: [], summary: null, message: parsed.error || `Sheet returned ${res.status}` };
+  } catch (err) {
+    return { ok: false, results: [], summary: null, message: String(err.message || err) };
+  }
 }
 
 async function fetchStudentData(name) {
@@ -32,7 +82,7 @@ async function fetchAllStudentData(pass) {
     const text = await res.text();
     let parsed = {};
     try { parsed = JSON.parse(text); } catch {}
-    if (res.ok && parsed.ok) {
+    if (res.ok && parsed.ok && (Array.isArray(parsed.results) || Array.isArray(parsed.summaries))) {
       return { ok: true, results: parsed.results || [], summaries: parsed.summaries || [], headers: parsed.headers || [] };
     }
     return { ok: false, results: [], summaries: [], message: parsed.error || `Sheet returned ${res.status}` };
@@ -129,7 +179,8 @@ async function retryPendingResults(buildSummaryForRow) {
 }
 
 function downloadResultsCsv(onlyKey) {
-  const rows = loadResults().filter(r => !onlyKey || studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === onlyKey);
+  const keys = Array.isArray(onlyKey) ? onlyKey : [onlyKey];
+  const rows = loadResults().filter(r => !onlyKey || keys.includes(identityOf(r)));
   if (!rows.length) return false;
   const headers = Object.keys(rows[0]).filter(k => k !== 'syncStatus');
   downloadCsv(headers, rows.map(r => headers.map(h => r[h] ?? '')), 'scratch-my-results.csv');

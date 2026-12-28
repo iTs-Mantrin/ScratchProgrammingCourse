@@ -23,10 +23,15 @@ function loadProgress() {
 }
 
 let student = loadStudent();
+let login = loadLogin();
 let progress = loadProgressFor(student);
 
+function currentIdentity() {
+  return login && login.username ? `u:${login.username.trim().toLowerCase()}` : `n:${studentKey(student)}`;
+}
+
 function progressKey(s) {
-  return `${STORAGE_KEY}::${studentKey(s)}`;
+  return `${STORAGE_KEY}::${currentIdentity()}`;
 }
 
 function loadProgressFor(s) {
@@ -132,6 +137,58 @@ function closeStudentModal() {
   state.afterStudentSave = null;
 }
 
+function openStudentLoginModal() {
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-action="close-modal-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-label="Student login">
+        <h2>🎓 Student Login</h2>
+        <p>Enter the username and password from your teacher's Student list.</p>
+        <form id="studentLoginForm" class="form-grid">
+          <div class="form-field full"><label for="loginUser">Username</label><input id="loginUser" name="user" required autocomplete="username" placeholder="Your username" /></div>
+          <div class="form-field full"><label for="loginPass">Password</label><input id="loginPass" name="pass" type="password" required autocomplete="current-password" placeholder="Your password" /></div>
+          <div class="form-field full"><div class="form-error" id="loginError"></div></div>
+          <div class="form-field full modal-actions">
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-green">Login →</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  document.getElementById('studentLoginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const user = e.target.elements.user.value.trim();
+    const pass = e.target.elements.pass.value;
+    const out = await authenticateStudent(user, pass);
+    if (!out.ok) {
+      document.getElementById('loginError').textContent = out.message || 'Invalid username or password.';
+      return;
+    }
+    login = { name: out.student.name, username: out.student.username };
+    saveLogin(login);
+    student = { name: out.student.name, email: (loadStudent().name === out.student.name ? loadStudent().email : '') || '' };
+    saveStudent(student);
+    progress = loadProgressFor(student);
+    state.sheetFetch = { name: '', loading: false, ok: false, results: [], summary: null, message: '' };
+    recordStudentProgress();
+    closeStudentModal();
+    toast(`Welcome, ${out.student.name}! 🎓`);
+    render();
+    refreshSheetData(true);
+  });
+  document.getElementById('loginUser').focus();
+}
+
+function studentLogout() {
+  clearLogin();
+  login = null;
+  student = loadStudent();
+  progress = loadProgressFor(student);
+  state.sheetFetch = { name: '', loading: false, ok: false, results: [], summary: null, message: '' };
+  toast('Logged out');
+  render();
+}
+
 function confetti() {
   const layer = document.createElement('div');
   layer.className = 'confetti';
@@ -151,12 +208,13 @@ function confetti() {
 function recordStudentProgress(progressData = progress, profile = student) {
   if (!profile.name) return;
   const records = loadStudentRecords();
-  const key = studentKey(profile);
+  const key = currentIdentity();
   const prev = records[key] || {};
   records[key] = {
     ...prev,
     name: profile.name,
     email: profile.email || '',
+    username: login ? login.username : '',
     modulesDone: { ...(progressData.modulesDone || {}) },
     quizBest: { ...(progressData.quizBest || {}) },
     modulesCompleted: MODULES.filter(m => (progressData.modulesDone || {})[m.id]).length,
@@ -180,6 +238,7 @@ function summaryFromRecord(profile, rec) {
     'Grand Challenge Best': rec.grandBest || 0,
     'Total Submissions': rec.resultsCount || 0,
     'Last Submitted At': rec.lastSubmittedAt || '',
+    'Username': login ? login.username : (profile.username || ''),
     'Completed Modules': MODULES.filter((m, i) => rec.moduleStatuses && String(rec.moduleStatuses[i]).startsWith('Completed')).map(m => m.title).join('; ') || 'None',
     moduleHeaders: MODULES.map((m, i) => `M${i + 1}: ${m.title}`),
     moduleStatuses: rec.moduleStatuses || MODULES.map(() => 'Not completed')
@@ -188,15 +247,16 @@ function summaryFromRecord(profile, rec) {
 
 function buildSummary() {
   recordStudentProgress();
-  return summaryFromRecord(student, loadStudentRecords()[studentKey(student)] || {});
+  return summaryFromRecord(student, loadStudentRecords()[currentIdentity()] || {});
 }
 
 function buildSummaryForRow(row) {
   const profile = {
     name: row['Student Name'],
-    email: row['Email (Optional)']
+    email: row['Email (Optional)'],
+    username: row['Username'] || ''
   };
-  const rec = loadStudentRecords()[studentKey(profile)];
+  const rec = loadStudentRecords()[identityOf(row)];
   if (rec) return summaryFromRecord(profile, rec);
   const completed = String(row['Completed Modules'] || '');
   return {
@@ -321,12 +381,12 @@ function go(view, opts = {}) {
 }
 
 async function refreshSheetData(force = false) {
-  const key = studentKey(student);
-  if (!key || !SHEETS_WEB_APP_URL) return;
+  const key = currentIdentity();
+  if (!key || key === 'n:' || !SHEETS_WEB_APP_URL) return;
   if (!force && state.sheetFetch.name === key && (state.sheetFetch.loading || state.sheetFetch.ok)) return;
   state.sheetFetch = { name: key, loading: true, ok: false, results: [], summary: null, message: '' };
   if (state.view === 'myResults') render();
-  const data = await fetchStudentData(student.name);
+  const data = login ? await fetchStudentProgress(login.username) : await fetchStudentData(student.name);
   state.sheetFetch = { name: key, loading: false, ok: data.ok, results: data.results || [], summary: data.summary || null, message: data.message || '' };
   if (state.view === 'myResults') render();
 }
@@ -363,6 +423,9 @@ function viewHome() {
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn btn-primary" data-nav="modules">Start Learning</button>
           <button class="btn btn-purple" data-nav="quiz">🏆 Take All Quizzes</button>
+          ${login
+            ? `<button class="btn btn-green" data-nav="myResults">🎓 ${esc(login.username)}</button><button class="btn btn-ghost" data-action="student-logout">Logout</button>`
+            : `<button class="btn btn-green" data-action="student-login">🎓 Student Login</button>`}
         </div>
       </div>
       <div class="blocks-demo">
@@ -605,7 +668,7 @@ function viewProjectDetail() {
 function viewQuizHub() {
   const passed = MODULES.filter(m => quizPassed(m.id)).length;
   const accuracy = progress.totalAnswered ? Math.round((progress.totalCorrect / progress.totalAnswered) * 100) : 0;
-  const savedResults = loadResults().filter(r => studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === studentKey(student));
+  const savedResults = loadResults().filter(r => identityOf(r) === currentIdentity() || (login && identityOf(r) === `n:${studentKey(student)}`));
   const pendingCount = savedResults.filter(r => r.syncStatus !== 'sent').length;
   return `
     <div class="student-card">
@@ -616,6 +679,7 @@ function viewQuizHub() {
       </div>
       <div class="spacer"></div>
       <button class="btn btn-ghost btn-sm" data-action="edit-student">${student.name ? '✏ Edit Details' : 'Fill Details'}</button>
+      ${login ? `<button class="btn btn-green btn-sm" data-nav="myResults">🎓 ${esc(login.username)}</button><button class="btn btn-ghost btn-sm" data-action="student-logout">Logout</button>` : ''}
       <button class="btn btn-purple btn-sm" data-nav="myResults">📋 My Results</button>
       ${savedResults.length ? `<button class="btn btn-green btn-sm" data-action="download-results">⬇ Download My Results</button>` : ''}
       ${SHEETS_WEB_APP_URL && pendingCount ? `<button class="btn btn-blue btn-sm" data-action="retry-sync">🔄 Sync ${pendingCount} Pending</button>` : ''}
@@ -678,13 +742,20 @@ function viewMyResults() {
     return `<div class="section-head"><div><h2>📋 My Results</h2><p>Your own quiz marks, completed modules, and submission history.</p></div></div>
       <div class="card"><h3 style="margin:0 0 6px">Add your details to see your results</h3><p style="margin:0;color:var(--muted);font-weight:700">Enter your name (and optional email) before starting a quiz.</p><button class="btn btn-primary btn-sm" style="margin-top:14px" data-action="edit-student">Fill Details</button></div>`;
   }
-  const key = studentKey(student);
+  const key = currentIdentity();
   const localRec = loadStudentRecords()[key] || {};
-  const localResults = loadResults().filter(r => studentKey({ name: r['Student Name'], email: r['Email (Optional)'] }) === key);
+  const own_ = r => identityOf(r) === key || (login && identityOf(r) === `n:${studentKey(student)}`);
+  const localResults = loadResults().filter(own_);
   const sheet = state.sheetFetch.name === key ? state.sheetFetch : { loading: false, ok: false, results: [], summary: null, message: '' };
-  const results = sheet.ok ? sheet.results : localResults;
-  const summary = sheet.ok && sheet.summary ? sheet.summary : localRec;
-  const statuses = Array.isArray(summary.moduleStatuses) ? summary.moduleStatuses : MODULES.map(() => 'Not completed');
+  const byId = new Map();
+  [...localResults, ...(sheet.ok ? sheet.results : [])].forEach(r => {
+    const id = r['Submission ID'] || JSON.stringify(r);
+    if (!byId.has(id)) byId.set(id, r);
+    else if (r.syncStatus === 'sent' || sheet.ok) byId.set(id, { ...byId.get(id), ...r, syncStatus: 'sent' });
+  });
+  const results = Array.from(byId.values()).sort((a, b) => String(b['Submitted At (ISO)'] || '').localeCompare(String(a['Submitted At (ISO)'] || '')));
+  const summary = { ...localRec, ...(sheet.ok && sheet.summary ? sheet.summary : {}) };
+  const statuses = MODULES.map((m, i) => summary[`M${i + 1}: ${m.title}`] || (Array.isArray(summary.moduleStatuses) ? summary.moduleStatuses[i] : 'Not completed'));
   const completedCount = Number(summary['Modules Completed (Count)'] ?? summary.modulesCompleted ?? 0);
   const grandBest = Number(summary['Grand Challenge Best'] ?? summary.grandBest ?? 0);
   const last = summary['Last Submitted At'] ?? summary.lastSubmittedAt;
@@ -966,6 +1037,7 @@ function buildResultRow(quiz, score, total, passMark, passed) {
     'Attempt No.': attempt === undefined ? '' : attempt,
     'Modules Completed (Count)': MODULES.filter(m => moduleComplete(m.id)).length,
     'Completed Modules': MODULES.filter(m => moduleComplete(m.id)).map(m => m.title).join('; ') || 'None',
+    'Username': login ? login.username : '',
     'syncStatus': 'pending'
   };
 }
@@ -994,7 +1066,7 @@ async function finishQuiz() {
   saveProgress();
   const nowIso = new Date().toISOString();
   const records = loadStudentRecords();
-  const recKey = studentKey(student);
+  const recKey = currentIdentity();
   const prevRec = records[recKey] || {};
   records[recKey] = { ...prevRec, resultsCount: (prevRec.resultsCount || 0) + 1, lastSubmittedAt: nowIso };
   saveStudentRecords(records);
@@ -1133,7 +1205,9 @@ document.addEventListener('click', async e => {
     }
     case 'close-modal': closeStudentModal(); break;
     case 'close-modal-bg': if (e.target === el) closeStudentModal(); break;
-    case 'download-results': if (downloadResultsCsv(studentKey(student))) toast('Your results CSV downloaded ⬇'); break;
+    case 'student-login': openStudentLoginModal(); break;
+    case 'student-logout': studentLogout(); break;
+    case 'download-results': if (downloadResultsCsv([currentIdentity(), ...(login ? [`n:${studentKey(student)}`] : [])])) toast('Your results CSV downloaded ⬇'); break;
     case 'refresh-my-results': await refreshSheetData(true); toast('Results refreshed from Sheet'); break;
     case 'admin-open': try { openAdminModal(); } catch (err) { console.error(err); toast('Could not open Admin Login: ' + err.message); } break;
     case 'admin-lock': state.admin = { unlocked: false, loading: false, results: [], summaries: [], message: '' }; render(); break;
